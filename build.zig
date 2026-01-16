@@ -1,5 +1,36 @@
 const std = @import("std");
 
+fn detectLibLLVMUsesSystemLibstdcpp(
+    b: *std.Build,
+    llvm_config_path: ?[]const []const u8,
+) bool {
+    // Find llvm-config
+    const llvm_config = blk: {
+        if (llvm_config_path) |path| {
+            if (path.len > 0) {
+                break :blk b.pathJoin(path);
+            }
+        }
+        break :blk b.findProgram(&.{"llvm-config"}, &.{}) catch {
+            return true;
+        };
+    };
+
+    // Get libLLVM path directly using llvm-config --libfiles
+    var out_code: u8 = undefined;
+    const libfiles_result = b.runAllowFail(&.{ llvm_config, "--libfiles" }, &out_code, .Ignore) catch {
+        return true;
+    };
+    const libllvm_path = std.mem.trim(u8, libfiles_result, &std.ascii.whitespace);
+
+    // Use ldd to check if libLLVM links against system libstdc++.so
+    const ldd_result = b.runAllowFail(&.{ "ldd", libllvm_path }, &out_code, .Ignore) catch {
+        return true;
+    };
+
+    return std.mem.indexOf(u8, ldd_result, "libstdc++.so") != null;
+}
+
 pub fn addInstrumentedExe(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
@@ -48,10 +79,12 @@ pub fn addInstrumentedExe(
 
     var run_afl_cc: *std.Build.Step.Run = undefined;
     if (!use_system_afl) {
+        const use_system_libstdcpp = detectLibLLVMUsesSystemLibstdcpp(b, llvm_config_path);
         const afl = afl_kit.builder.lazyDependency("AFLplusplus", .{
             .target = target,
             .optimize = optimize,
             .@"llvm-config-path" = llvm_config_path orelse &[_][]const u8{},
+            .@"use-system-libstdcpp" = use_system_libstdcpp,
         }) orelse return null;
 
         const install_tools = b.addInstallDirectory(.{
